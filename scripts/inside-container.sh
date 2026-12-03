@@ -22,6 +22,12 @@ if [ "$GCC_MAJOR" -lt 8 ]; then
   exit 1
 fi
 
+# OpenSSL 3.5 的 Configure 依赖 Perl 的 IPC::Cmd，CentOS 7 基础 perl 未自带
+if ! perl -MIPC::Cmd -e '1' >/dev/null 2>&1; then
+  echo "== installing perl-IPC-Cmd"
+  yum install -y perl-IPC-Cmd
+fi
+
 cd /work
 rm -rf build stage
 mkdir -p build stage
