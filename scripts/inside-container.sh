@@ -5,10 +5,13 @@ V="${NGINX_VERSION:?}"
 ARCH="${TARGET_ARCH:?}"
 
 # 启用较新的 devtoolset（manylinux2014 镜像内提供）
+# devtoolset 的 enable 脚本会引用未定义的 MANPATH，需临时关闭 nounset
 shopt -s nullglob
 for e in /opt/rh/devtoolset-*/enable; do
+  set +u
   # shellcheck disable=SC1090
   source "$e"
+  set -u
   break
 done
 
