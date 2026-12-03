@@ -1,0 +1,155 @@
+name: build-nginx
+
+on:
+  schedule:
+    - cron: '0 22 * * *'   # UTC 22:00 = 北京时间 06:00
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '强制重新构建当前最新 stable'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: nginx-build
+  cancel-in-progress: false
+
+env:
+  PCRE2_VERSION: '10.45'
+  ZLIB_VERSION: '1.3.1'
+  OPENSSL_VERSION: '3.5.2'
+
+jobs:
+  detect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.detect.outputs.version }}
+      changed: ${{ steps.detect.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: detect
+        env:
+          FORCE: ${{ inputs.force || 'false' }}
+        run: bash scripts/detect-version.sh
+
+  build:
+    needs: detect
+    if: needs.detect.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            image: quay.io/pypa/manylinux2014_x86_64
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux2014_aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载并校验源码
+        env:
+          NGINX_VERSION: ${{ needs.detect.outputs.version }}
+        run: bash scripts/fetch-sources.sh
+
+      - name: 构建
+        env:
+          NGINX_VERSION: ${{ needs.detect.outputs.version }}
+        run: bash scripts/build.sh "${{ matrix.image }}" "${{ matrix.arch }}"
+
+      - name: 打包
+        env:
+          NGINX_VERSION: ${{ needs.detect.outputs.version }}
+        run: bash scripts/package.sh "${{ matrix.arch }}"
+
+      - name: 生成构建来源证明
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nginx-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [detect, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 生成校验和并发布
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          V: ${{ needs.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum nginx-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          if ! gh release view "v$V" >/dev/null 2>&1; then
+            gh release create "v$V" \
+              --title "nginx $V" \
+              --notes "Automated build of nginx $V (stable).
+
+          - 平台: Linux x86_64 / aarch64
+          - glibc 基线: 2.17（适用于 CentOS 7.5/7.6、Ubuntu 22.04、openEuler 22.03）
+          - 依赖: OpenSSL ${OPENSSL_VERSION} / PCRE2 ${PCRE2_VERSION} / zlib ${ZLIB_VERSION} 已静态编译
+          - 安装: 解压后执行 ./install.sh（root）
+          - 卸载: ./uninstall.sh [--purge]"
+          fi
+          gh release upload "v$V" nginx-*.tar.gz SHA256SUMS --clobber
+
+      - name: 记录版本
+        env:
+          V: ${{ needs.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          echo "$V" > version.txt
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.txt
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: nginx $V"
+            git push
+          fi
+
+  keepalive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 保活
+        run: |
+          set -euo pipefail
+          [ -f version.txt ] || exit 0
+          LAST=$(git log -1 --format=%ct -- version.txt)
+          NOW=$(date +%s)
+          DAYS=$(( (NOW - LAST) / 86400 ))
+          echo "last release commit ${DAYS} days ago"
+          if [ "$DAYS" -ge 40 ]; then
+            date -u +%FT%TZ > .keepalive
+            git config user.name  "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .keepalive
+            git commit -m "chore: keepalive"
+            git push
+          fi
