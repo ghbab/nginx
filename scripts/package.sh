@@ -14,6 +14,7 @@ cp -a stage/. "$DIST"/
 cp packaging/nginx.conf     "$DIST/etc/nginx/nginx.conf"
 mkdir -p "$DIST/etc/nginx/conf.d"
 cp packaging/default.conf   "$DIST/etc/nginx/conf.d/default.conf"
+mkdir -p "$DIST/etc/systemd/system"
 cp packaging/nginx.service  "$DIST/etc/systemd/system/nginx.service"
 cp packaging/install.sh     "$DIST/install.sh"
 cp packaging/uninstall.sh   "$DIST/uninstall.sh"
